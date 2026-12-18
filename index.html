@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="es">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="initial-scale=1, maximum-scale=1,user-scalable=no" />
+  <title>App Lugares</title>
+
+  <style>
+    html,
+    body {
+      padding: 0;
+      margin: 0;
+      height: 100%;
+      width: 100%;
+    }
+
+    calcite-shell {
+      height: 100%;
+    }
+
+    .map-wrap {
+      position: relative;
+      height: 100%;
+      width: 100%;
+    }
+
+    arcgis-map {
+      height: 100%;
+      width: 100%;
+    }
+
+    /* Selector de mapa base: esquina superior derecha, justo bajo el botón de modo oscuro */
+    .basemap-float {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      z-index: 5;
+      background: var(--calcite-color-foreground-1, #fff);
+      border-radius: 6px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+    }
+
+    .panel-section {
+      padding: var(--calcite-spacing-md, 12px);
+      display: flex;
+      flex-direction: column;
+      gap: var(--calcite-spacing-md, 12px);
+    }
+
+    .center {
+      display: flex;
+      justify-content: center;
+      padding: 12px 0;
+    }
+
+    .thumb {
+      width: 48px;
+      height: 48px;
+      object-fit: cover;
+      border-radius: 6px;
+    }
+
+    /* ---------- Popup ---------- */
+    .esri-popup__main-container {
+      border-radius: 14px !important;
+      overflow: hidden;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.30) !important;
+    }
+
+    .popup-content {
+      display: block;
+      flex: none;
+      font-family: var(--calcite-font-family, 'Arial', sans-serif);
+      color: var(--calcite-color-text-1, #333);
+      width: 340px;
+      max-width: 100%;
+      word-wrap: break-word;
+    }
+
+    .popup-content .hero {
+      position: relative;
+      display: block;
+      flex: none;
+      height: 170px;
+      min-height: 170px;
+      overflow: hidden;
+      background-color: var(--calcite-color-foreground-2, #eee);
+    }
+
+    .popup-content .hero img {
+      display: block;
+      width: 100%;
+      height: 170px;
+      min-height: 170px;
+      object-fit: cover;
+    }
+
+    .popup-content .hero.no-photo img {
+      object-fit: contain;
+      padding: 30px 0;
+      box-sizing: border-box;
+    }
+
+    .popup-content .hero::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(to top, rgba(0, 0, 0, 0.65) 0%, rgba(0, 0, 0, 0) 60%);
+    }
+
+    .popup-content .hero .chips {
+      position: absolute;
+      left: 12px;
+      bottom: 10px;
+      z-index: 1;
+      display: flex;
+      gap: 6px;
+    }
+
+    .popup-content .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #fff;
+      background: rgba(255, 140, 0, 0.92);
+      backdrop-filter: blur(4px);
+    }
+
+    .popup-content .body {
+      padding: 14px 16px 6px;
+    }
+
+    .popup-content .summary {
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--calcite-color-text-2, #555);
+      display: -webkit-box;
+      -webkit-line-clamp: 5;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      margin: 0 0 4px;
+    }
+
+    .popup-content .summary.expanded {
+      display: block;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+
+    .popup-content .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 10px 16px 16px;
+    }
+
+    .popup-content .actions calcite-button.grow {
+      flex: 1 1 auto;
+    }
+
+    @media (max-width: 600px) {
+      .popup-content {
+        width: 100%;
+      }
+
+      .popup-content .hero,
+      .popup-content .hero img {
+        height: 140px;
+        min-height: 140px;
+      }
+    }
+  </style>
+
+  <!-- ArcGIS Maps SDK for JavaScript 5.2: un solo punto de entrada (core + componentes + Calcite) -->
+  <link id="themeCss" rel="stylesheet" href="https://js.arcgis.com/5.2/esri/themes/light/main.css" />
+  <script type="module" src="https://js.arcgis.com/5.2/"></script>
+  <script type="module">
+    {
+      const [GraphicsLayer, Graphic] = await $arcgis.import([
+        "@arcgis/core/layers/GraphicsLayer.js",
+        "@arcgis/core/Graphic.js"
+      ]);
+
+      const mapComponent = document.querySelector("arcgis-map");
+      const locateWidget = document.querySelector("arcgis-locate");
+      const placesList = document.getElementById("placesList");
+      const loader = document.getElementById("loader");
+      const hint = document.getElementById("hint");
+      const errorNotice = document.getElementById("errorNotice");
+      const errorMsg = document.getElementById("errorMsg");
+      const radiusSlider = document.getElementById("radiusSlider");
+      const radiusLabel = document.getElementById("radiusLabel");
+      const themeBtn = document.getElementById("themeBtn");
+      const themeCss = document.getElementById("themeCss");
+      const panel = document.getElementById("placesPanel");
+
+      const NO_IMAGE = "https://upload.wikimedia.org/wikipedia/commons/a/ac/No_image_available.svg";
+      const graphicsLayer = new GraphicsLayer();
+      let lastCoords = null;
+      let radiusKm = 10;
+      let requestId = 0;
+      let dark = false;
+
+      mapComponent.addEventListener("arcgisViewReadyChange", () => {
+        mapComponent.map.add(graphicsLayer);
+      });
+
+      /* ---------- Geolocalización ---------- */
+      locateWidget.addEventListener("arcgisSuccess", (event) => {
+        if (event.detail.position) {
+          const { latitude, longitude } = event.detail.position.coords;
+          loadPlaces(latitude, longitude);
+        }
+      });
+      locateWidget.addEventListener("arcgisError", () => {
+        showError("No se pudo obtener tu ubicación. Revisa los permisos del navegador.");
+      });
+
+      /* ---------- Radio de búsqueda ---------- */
+      radiusSlider.addEventListener("calciteSliderChange", (e) => {
+        radiusKm = Number(e.target.value);
+        radiusLabel.textContent = `${radiusKm} km`;
+        if (lastCoords) loadPlaces(lastCoords.lat, lastCoords.lon);
+      });
+      radiusSlider.addEventListener("calciteSliderInput", (e) => {
+        radiusLabel.textContent = `${e.target.value} km`;
+      });
+
+      /* ---------- Mapa base ---------- */
+      document.getElementById("basemapSwitch").addEventListener("calciteSegmentedControlChange", (e) => {
+        mapComponent.basemap = e.target.value;
+      });
+
+      /* ---------- Mostrar / ocultar panel lateral ---------- */
+      const shellPanel = document.getElementById("shellPanel");
+      const panelBtn = document.getElementById("panelBtn");
+      function setPanelCollapsed(collapsed) {
+        shellPanel.collapsed = collapsed;
+        panelBtn.active = !collapsed;
+      }
+      panelBtn.addEventListener("click", () => setPanelCollapsed(!shellPanel.collapsed));
+      panel.addEventListener("calcitePanelClose", () => setPanelCollapsed(true));
+      // En pantallas pequeñas arranca oculto para dejar el mapa libre
+      if (window.matchMedia("(max-width: 600px)").matches) setPanelCollapsed(true);
+
+      /* ---------- Modo oscuro ---------- */
+      themeBtn.addEventListener("click", () => {
+        dark = !dark;
+        document.body.classList.toggle("calcite-mode-dark", dark);
+        document.body.classList.toggle("calcite-mode-light", !dark);
+        themeBtn.icon = dark ? "brightness" : "moon";
+        themeBtn.text = dark ? "Modo claro" : "Modo oscuro";
+        themeCss.href = `https://js.arcgis.com/5.2/esri/themes/${dark ? "dark" : "light"}/main.css`;
+      });
+
+      /* ---------- Estados de la interfaz ---------- */
+      function setLoading(on) { loader.hidden = !on; }
+      function showError(msg) {
+        errorMsg.textContent = msg;
+        errorNotice.open = true;
+        setLoading(false);
+      }
+      function hideError() { errorNotice.open = false; }
+      function formatDist(m) {
+        return m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m)} m`;
+      }
+
+      /* ---------- Wikipedia ---------- */
+      async function loadPlaces(lat, lon) {
+        lastCoords = { lat, lon };
+        const myRequest = ++requestId;
+        hint.open = false;
+        hideError();
+        setLoading(true);
+
+        try {
+          const url = `https://es.wikipedia.org/w/api.php?action=query&list=geosearch&gscoord=${lat}%7C${lon}&gsradius=${radiusKm * 1000}&gslimit=100&format=json&origin=*`;
+          const data = await (await fetch(url)).json();
+          const places = data.query.geosearch;
+          const details = await Promise.all(places.map(fetchPageDetails));
+          if (myRequest !== requestId) return; // llegó una búsqueda más reciente
+          renderPlaces(places, details);
+        } catch (error) {
+          console.error("Error al obtener lugares de Wikipedia:", error);
+          if (myRequest === requestId) showError("No se pudieron cargar los lugares de Wikipedia.");
+        } finally {
+          if (myRequest === requestId) setLoading(false);
+        }
+      }
+
+      async function fetchPageDetails(place) {
+        const url = `https://es.wikipedia.org/w/api.php?action=query&prop=pageimages|extracts&titles=${encodeURIComponent(place.title)}&exintro=true&explaintext=true&pithumbsize=200&format=json&origin=*`;
+        try {
+          const data = await (await fetch(url)).json();
+          const page = Object.values(data.query.pages)[0];
+          return {
+            summary: page.extract || "No hay descripción disponible.",
+            image: page.thumbnail ? page.thumbnail.source : NO_IMAGE
+          };
+        } catch (error) {
+          console.error("Error al obtener detalles de la página de Wikipedia:", error);
+          return { summary: "", image: NO_IMAGE };
+        }
+      }
+
+      /* ---------- Pintado ---------- */
+      function renderPlaces(places, details) {
+        graphicsLayer.removeAll();
+        placesList.replaceChildren();
+        panel.description = places.length
+          ? `${places.length} lugares en ${radiusKm} km`
+          : "";
+
+        if (!places.length) {
+          hint.querySelector("[slot=message]").textContent = `No hay lugares de Wikipedia en ${radiusKm} km. Prueba con un radio mayor.`;
+          hint.open = true;
+          return;
+        }
+
+        places.forEach((place, index) => {
+          const d = details[index];
+          const isTop10 = index < 10;
+
+          const point = { type: "point", longitude: place.lon, latitude: place.lat };
+          const graphic = new Graphic({
+            geometry: point,
+            symbol: {
+              type: "simple-marker",
+              color: isTop10 ? "orange" : [255, 165, 0, 0.3],
+              outline: { color: "white", width: 1 }
+            },
+            popupTemplate: {
+              title: place.title,
+              content: () => buildPopup(place, d)
+            }
+          });
+
+          if (isTop10) {
+            graphicsLayer.add(new Graphic({
+              geometry: point,
+              symbol: {
+                type: "text",
+                color: "orange",
+                text: formatDist(place.dist),
+                font: { size: 9, weight: "bold" },
+                haloColor: "white",
+                haloSize: 2,
+                yoffset: -15
+              }
+            }));
+          }
+          graphicsLayer.add(graphic);
+
+          // Elemento de la lista lateral
+          const item = document.createElement("calcite-list-item");
+          item.label = place.title;
+          item.description = `${formatDist(place.dist)} · ${d.summary.slice(0, 70)}${d.summary.length > 70 ? "…" : ""}`;
+          const img = document.createElement("img");
+          img.className = "thumb";
+          img.slot = "content-start";
+          img.src = d.image;
+          img.alt = "";
+          item.appendChild(img);
+          item.addEventListener("calciteListItemSelect", () => {
+            const view = mapComponent.view;
+            view.goTo({ target: graphic.geometry, zoom: 16 }).then(() => {
+              view.openPopup({ location: graphic.geometry, features: [graphic] });
+            });
+          });
+          placesList.appendChild(item);
+        });
+      }
+
+      /* ---------- Popup con botones Calcite de voz ---------- */
+      function buildPopup(place, d) {
+        const root = document.createElement("div");
+        root.className = "popup-content";
+
+        // Cabecera con foto y distancia
+        const hero = document.createElement("div");
+        hero.className = "hero" + (d.image === NO_IMAGE ? " no-photo" : "");
+        const photo = document.createElement("img");
+        photo.src = d.image;
+        photo.alt = place.title;
+        hero.appendChild(photo);
+        const chips = document.createElement("div");
+        chips.className = "chips";
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = `📍 A ${formatDist(place.dist)}`;
+        chips.appendChild(badge);
+        hero.appendChild(chips);
+
+        // Resumen con "Leer más"
+        const body = document.createElement("div");
+        body.className = "body";
+        const summary = document.createElement("p");
+        summary.className = "summary";
+        summary.textContent = d.summary;
+        body.appendChild(summary);
+        if (d.summary.length > 220) {
+          const more = document.createElement("calcite-button");
+          more.appearance = "transparent";
+          more.scale = "s";
+          more.textContent = "Leer más";
+          more.addEventListener("click", () => {
+            const open = summary.classList.toggle("expanded");
+            more.textContent = open ? "Leer menos" : "Leer más";
+          });
+          body.appendChild(more);
+        }
+
+        // Acciones
+        const actions = document.createElement("div");
+        actions.className = "actions";
+        const play = document.createElement("calcite-button");
+        play.className = "grow";
+        play.iconStart = "play-f";
+        play.scale = "m";
+        play.textContent = "Escuchar";
+        play.addEventListener("click", () => readTextAloud(`${place.title}. ${d.summary}`));
+        const stop = document.createElement("calcite-button");
+        stop.iconStart = "pause";
+        stop.kind = "neutral";
+        stop.appearance = "outline";
+        stop.label = "Parar voz";
+        stop.addEventListener("click", () => window.speechSynthesis.cancel());
+        const wiki = document.createElement("calcite-button");
+        wiki.iconEnd = "launch";
+        wiki.appearance = "outline";
+        wiki.href = `https://es.wikipedia.org/wiki/${encodeURIComponent(place.title.replace(/ /g, "_"))}`;
+        wiki.target = "_blank";
+        wiki.rel = "noopener";
+        wiki.textContent = "Wikipedia";
+        actions.append(play, stop, wiki);
+
+        root.append(hero, body, actions);
+        return root;
+      }
+
+      function readTextAloud(text) {
+        window.speechSynthesis.cancel();
+        const speech = new SpeechSynthesisUtterance(text);
+        speech.lang = "es-ES";
+        speech.rate = 1;
+        speech.pitch = 1;
+        window.speechSynthesis.speak(speech);
+      }
+    }
+  </script>
+</head>
+
+<body class="calcite-mode-light">
+  <calcite-shell>
+    <calcite-navigation slot="header">
+      <calcite-action id="panelBtn" slot="content-start" icon="hamburger" text="Mostrar u ocultar lugares"
+        active></calcite-action>
+      <calcite-navigation-logo slot="logo" heading="App Lugares" description="Lugares cercanos"
+        icon="pin-tear"></calcite-navigation-logo>
+      <calcite-action id="themeBtn" slot="content-end" icon="moon" text="Modo oscuro" text-enabled></calcite-action>
+    </calcite-navigation>
+
+    <calcite-shell-panel id="shellPanel" slot="panel-start" width="m" resizable>
+      <calcite-panel id="placesPanel" heading="Lugares cercanos" closable>
+        <div class="panel-section">
+          <calcite-label>
+            Radio de búsqueda: <span id="radiusLabel">10 km</span>
+            <calcite-slider id="radiusSlider" min="1" max="10" step="1" value="10" snap
+              label-ticks></calcite-slider>
+          </calcite-label>
+
+          <calcite-notice id="hint" open kind="info" icon="information" width="full">
+            <div slot="message">Pulsa el botón de localización del mapa para ver los lugares que tienes cerca.</div>
+          </calcite-notice>
+
+          <calcite-notice id="errorNotice" kind="danger" icon="exclamation-mark-triangle" closable width="full">
+            <div slot="title">Algo ha fallado</div>
+            <div slot="message" id="errorMsg"></div>
+          </calcite-notice>
+
+          <div class="center">
+            <calcite-loader id="loader" hidden label="Cargando lugares" text="Cargando lugares…"
+              scale="m"></calcite-loader>
+          </div>
+        </div>
+        <calcite-list id="placesList" selection-mode="single" label="Lugares cercanos"></calcite-list>
+      </calcite-panel>
+    </calcite-shell-panel>
+
+    <div class="map-wrap">
+      <arcgis-map basemap="satellite" center="-56.049, 38.485" zoom="3">
+        <arcgis-zoom position="top-left"></arcgis-zoom>
+        <arcgis-locate position="top-left" enableHighAccuracy></arcgis-locate>
+      </arcgis-map>
+
+      <calcite-segmented-control id="basemapSwitch" class="basemap-float" scale="s">
+        <calcite-segmented-control-item value="satellite" icon-start="image" checked>Satélite</calcite-segmented-control-item>
+        <calcite-segmented-control-item value="topo-vector" icon-start="map">Mapa</calcite-segmented-control-item>
+      </calcite-segmented-control>
+    </div>
+  </calcite-shell>
+</body>
+
+</html>
